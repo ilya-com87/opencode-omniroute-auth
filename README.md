@@ -144,6 +144,11 @@ The `http.request` hook backfills a missing Bearer header only for the configure
 origin and path. Configured gateway headers are also sent during model/combo discovery and
 generation. Discovery caches are separated by endpoint, API key, and normalized headers.
 
+The shared V1/V2 request sanitizer removes leaked top-level `apiMode`, `apimode`, and
+`api_mode` fields from Chat Completions and Responses bodies. These select the plugin's
+driver, not model API parameters. Configured `apiMode`, nested metadata/tool fields, and
+other request options are preserved.
+
 ## Verifying the installation
 
 1. **Plugin loaded** — no `Plugin must export a default definition` / `failed to load plugin` errors in `~/.local/share/opencode/log/opencode.log`; `opencode api get /api/plugin` lists `opencode-omniroute-auth`.
