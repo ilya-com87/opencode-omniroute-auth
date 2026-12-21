@@ -143,6 +143,54 @@ test('V2 sends configured proxy headers on generation requests', async () => {
   assert.equal(instance.inventory().info.headers['cf-access-client-id'], 'gateway-id');
 });
 
+test('V2 strips leaked apiMode fields on both endpoints without changing driver selection', async () => {
+  const instance = await host({ apiMode: 'responses', headers: { 'X-Gateway': 'gateway-id' } });
+  assert.equal(instance.inventory().info.package, '@opencode/ai/providers/openai');
+  assert.equal(instance.inventory().info.settings.apiMode, undefined);
+
+  for (const endpoint of ['chat/completions', 'responses']) {
+    const expected = { model: 'codex/gpt-6.1-sol', input: 'hello', stream: true };
+    const body = JSON.stringify({ ...expected, apiMode: 'responses', apimode: 'responses' });
+    const original = new Request(`https://omni.example/v1/${endpoint}`, {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        'Content-Length': String(Buffer.byteLength(body)),
+        Authorization: 'Bearer caller-key',
+      },
+      body,
+    });
+    const event = { request: original };
+    await instance.hooks['http.request'](event);
+    assert.notEqual(event.request, original);
+    assert.equal(event.request.headers.get('content-length'), null);
+    assert.equal(event.request.headers.get('authorization'), 'Bearer caller-key');
+    assert.equal(event.request.headers.get('x-gateway'), 'gateway-id');
+    assert.deepEqual(await event.request.json(), expected);
+    assert.equal(await original.text(), body, 'original request body must remain readable');
+  }
+});
+
+test('V2 does not sanitize apiMode outside the configured origin/path or JSON generation', async () => {
+  const instance = await host();
+  const body = '{"model":"codex/gpt-6.1-sol","apimode":"responses"}';
+  for (const [url, contentType] of [
+    ['https://unrelated.example/v1/responses', 'application/json'],
+    ['https://omni.example.evil/v1/responses', 'application/json'],
+    ['https://omni.example/v10/responses', 'application/json'],
+    ['https://omni.example/v1/models', 'application/json'],
+    ['https://omni.example/v1/responses', 'text/plain'],
+  ]) {
+    const request = new Request(url, {
+      method: 'POST', headers: { 'Content-Type': contentType }, body,
+    });
+    const event = { request };
+    await instance.hooks['http.request'](event);
+    assert.equal(event.request, request, url);
+    assert.equal(await event.request.text(), body, url);
+  }
+});
+
 test('V2 clears a revoked native credential and inventory even if an env key exists', async () => {
   process.env.OMNIROUTE_API_KEY = 'fallback-env-key';
   const instance = await host();

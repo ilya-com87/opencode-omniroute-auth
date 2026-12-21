@@ -6,7 +6,7 @@
  *
  * 1. Request payload sanitization: strip fields that specific upstream
  *    models reject (Claude title requests with reasoning effort, Gemini tool
- *    schemas with unsupported keywords).
+ *    schemas with unsupported keywords), plus leaked plugin-only apiMode fields.
  *
  * 2. Chat usage normalization: subtract cached prompt tokens from
  *    `prompt_tokens` so OpenCode's per-token accounting matches what the
@@ -180,9 +180,25 @@ export function sanitizeChatPayload(rawBody, url) {
     const mayMutate = isClaudeModel(payload.model) || isGeminiModel(payload.model);
     const workingPayload = mayMutate ? structuredClone(payload) : payload;
     let changed = false;
+    changed = stripPluginControlFields(workingPayload) || changed;
     changed = stripClaudeTitleReasoningEffort(workingPayload) || changed;
     changed = sanitizeGeminiToolSchemas(workingPayload) || changed;
     return changed ? JSON.stringify(workingPayload) : undefined;
+}
+function stripPluginControlFields(payload) {
+    // apiMode selects the plugin's driver; it is not a model API parameter.
+    // Strip only top-level spellings so metadata and tool schemas remain intact.
+    let changed = false;
+    for (const key of ['apiMode', 'apimode', 'api_mode']) {
+        if (key in payload) {
+            delete payload[key];
+            changed = true;
+        }
+    }
+    if (changed) {
+        debug('Removed plugin control field(s) from request payload');
+    }
+    return changed;
 }
 function stripClaudeTitleReasoningEffort(payload) {
     const model = payload.model;

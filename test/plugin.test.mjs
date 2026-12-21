@@ -737,6 +737,49 @@ test('provider models fall back to the OpenCode-equivalent output limit when the
   assert.deepEqual(provider.models['codex/gpt-5.5-mini'].limit, { context: 200000, output: 32000 });
 });
 
+test('V1 strips leaked apiMode at the HTTP boundary without changing responses config', async () => {
+  const plugin = await OmniRouteAuthPlugin({});
+  const forwarded = [];
+  global.fetch = async (input, init) => {
+    const url = input instanceof Request ? input.url : String(input);
+    if (url.endsWith('/models')) return Response.json(createModelsResponse());
+    if (url.endsWith('/combos')) return Response.json({ combos: [] });
+    const request = new Request(input, init);
+    forwarded.push({ url, body: await request.text(), headers: request.headers });
+    return Response.json({ ok: true });
+  };
+  const provider = {
+    options: {
+      baseURL: getDummyBaseUrl(), apiMode: 'responses', modelsDev: { enabled: false },
+    },
+    models: {},
+  };
+  const { fetch } = await plugin.auth.loader(
+    async () => ({ type: 'api', key: 'test-key' }), provider,
+  );
+  assert.equal(provider.options.apiMode, 'responses');
+  assert.equal(provider.models['gpt-4.1-mini'].api.npm, '@ai-sdk/openai');
+
+  for (const endpoint of ['chat/completions', 'responses']) {
+    const url = `${getDummyBaseUrl()}/${endpoint}`;
+    const expected = { model: 'codex/gpt-6.1-sol', input: 'hello', stream: true };
+    const body = JSON.stringify({ ...expected, apiMode: 'responses', apimode: 'responses' });
+    const init = { method: 'POST', headers: { 'Content-Type': 'application/json' }, body };
+    // Both string+init and Request inputs must go through the shared sanitizer.
+    await fetch(url, init);
+    await fetch(new Request(url, init));
+    assert.equal(forwarded.length, 2);
+    for (const sent of forwarded.splice(0)) {
+      assert.deepEqual(JSON.parse(sent.body), expected);
+      assert.equal(sent.headers.get('authorization'), 'Bearer test-key');
+    }
+  }
+  const body = '{"model":"codex/gpt-6.1-sol","apimode":"responses"}';
+  await fetch('https://unrelated.example/v1/responses', { method: 'POST', body });
+  assert.equal(forwarded[0].body, body);
+  assert.equal(forwarded[0].headers.get('authorization'), null);
+});
+
 test('gemini tool schema payload is sanitized before forwarding', async () => {
   const plugin = await OmniRouteAuthPlugin({});
   let forwardedBody;
